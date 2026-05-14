@@ -226,6 +226,39 @@ def _pad_to_32(n: int) -> int:
     return ((n + 31) // 32) * 32
 
 
+def factory_5b_chunk_kda_cs16_nc1(inputs):
+    """#5b chunk_kda_fwd chunk_size=16 with default BC=16 → NC=1 (single subchunk).
+    Requires the 5b kernel change (commit a1ac239a) to relax the chunk_size guard
+    and add the NC=1 single-subchunk solve/store path. Pad N to multiple of 16.
+    """
+    B, N = inputs["B"], inputs["N"]
+    H, D = inputs["H"], inputs["D"]
+    CHUNK_SIZE = 16
+    pad_N = ((N + CHUNK_SIZE - 1) // CHUNK_SIZE) * CHUNK_SIZE
+
+    q_p = _pad_n_to_multiple(inputs["q"], B, N, pad_N)
+    k_p = _pad_n_to_multiple(inputs["k"], B, N, pad_N)
+    v_p = _pad_n_to_multiple(inputs["v"], B, N, pad_N)
+    g_p = _pad_n_to_multiple(inputs["g"], B, N, pad_N)
+    beta_p = _pad_n_to_multiple(inputs["beta"], B, N, pad_N)
+    cu_seqlens_p = torch.tensor([i * pad_N for i in range(B + 1)], dtype=torch.int32, device="cuda")
+    scale = 1.0 / math.sqrt(D)
+
+    return lambda: chunk_kda_fwd(
+        q=q_p, k=k_p, v=v_p, g=g_p, beta=beta_p,
+        scale=scale,
+        initial_state=inputs["initial_state"],
+        output_final_state=True,
+        return_intermediate_states=True,
+        cu_seqlens=cu_seqlens_p,
+        chunk_size=CHUNK_SIZE,
+    )
+
+
+def _pad_to_16(n: int) -> int:
+    return ((n + 15) // 16) * 16
+
+
 CANDIDATES: dict[str, KernelCandidate] = {
     "1_chunk_kda_default": KernelCandidate(
         name="1_chunk_kda_default",
@@ -272,8 +305,18 @@ CANDIDATES: dict[str, KernelCandidate] = {
         pad_factor_fn=_pad_to_32,
         factory=factory_5a_chunk_kda_cs32,
     ),
-    # Phase B placeholders (registered when build complete):
-    # "5b_chunk_kda_cs16_nc1": Codex panel surface:160
-    # "5c_chunk_kda_cs16_bc8": Codex panel surface:161
-    # "6_dedicated_append_prefill": Codex panel surface:162 (design first)
+    "5b_chunk_kda_cs16_nc1": KernelCandidate(
+        name="5b_chunk_kda_cs16_nc1",
+        short="chunk_kda_fwd cs=16 NC=1 (5b kernel patch, pad N)",
+        build_status="ready",
+        output_contract="sglang_scatter_buffer",
+        requires_padding=True,
+        pad_factor_fn=_pad_to_16,
+        factory=factory_5b_chunk_kda_cs16_nc1,
+    ),
+    # Phase B remaining:
+    # "5c_chunk_kda_cs16_bc8": Codex panel surface:161 — kernel commit 6ca8d81f on dev-test/lad-5c-cs16-bc8;
+    #     cannot integrate on this branch due to chunk.py/chunk_intra.py conflict with 5b's changes.
+    #     Run 5c sweep separately on its branch + aggregate. Future: proper merge.
+    # "6_dedicated_append_prefill": Codex panel surface:162 — Phase 6.I gated by Aaron, implementing now
 }
