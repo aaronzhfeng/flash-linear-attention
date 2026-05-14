@@ -770,19 +770,28 @@ def chunk_kda_fwd_intra(
     scale: float | None = None,
     cu_seqlens: torch.LongTensor | None = None,
     chunk_size: int = 64,
+    bc: int | None = None,
     chunk_indices: torch.LongTensor | None = None,
     safe_gate: bool = False,
     disable_recompute: bool = False,
 ):
     B, T, H, K, HV = *k.shape, gk.shape[2]
     BT = chunk_size
-    if BT not in (32, 64):
-        raise ValueError(f"KDA intra chunk kernel only supports chunk_size 32 or 64, got {BT}.")
-    BC = 16
+    if BT not in (16, 32, 64):
+        raise ValueError(f"KDA intra chunk kernel only supports chunk_size 16, 32, or 64, got {BT}.")
+    BC = 8 if bc is None and BT == 16 else (16 if bc is None else bc)
+    if BC not in (8, 16):
+        raise ValueError(f"KDA intra chunk kernel only supports bc 8 or 16, got {BC}.")
+    if BT % BC != 0:
+        raise ValueError(f"KDA intra chunk kernel requires chunk_size to be divisible by bc, got chunk_size={BT}, bc={BC}.")
+    NC = triton.cdiv(BT, BC)
+    if NC < 2 or NC > 4:
+        raise ValueError(
+            f"KDA intra chunk kernel supports 2 to 4 sub-chunks, got chunk_size={BT}, bc={BC}, sub_chunks={NC}."
+        )
     if chunk_indices is None and cu_seqlens is not None:
         chunk_indices = prepare_chunk_indices(cu_seqlens, BT)
     NT = triton.cdiv(T, BT) if cu_seqlens is None else len(chunk_indices)
-    NC = triton.cdiv(BT, BC)
 
     Aqk = torch.empty(B, T, HV, BT, device=k.device, dtype=k.dtype)
     # Akk must be zero-initialized - kernel only writes lower triangular

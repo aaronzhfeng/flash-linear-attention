@@ -30,6 +30,7 @@ def chunk_kda_fwd(
     cu_seqlens_cpu: torch.LongTensor | None = None,
     chunk_indices: torch.LongTensor | None = None,
     chunk_size: int = 64,
+    bc: int | None = None,
     safe_gate: bool = False,
     lower_bound: float | None = None,
     use_gate_in_kernel: bool = False,
@@ -73,6 +74,7 @@ def chunk_kda_fwd(
         scale=scale,
         cu_seqlens=cu_seqlens,
         chunk_size=chunk_size,
+        bc=bc,
         chunk_indices=chunk_indices,
         safe_gate=safe_gate,
         disable_recompute=disable_recompute

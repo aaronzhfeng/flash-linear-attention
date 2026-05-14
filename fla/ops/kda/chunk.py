@@ -43,6 +43,7 @@ class ChunkKDAFunction(torch.autograd.Function):
         safe_gate: bool = False,
         lower_bound: float | None = None,
         chunk_size: int = 64,
+        bc: int | None = None,
         disable_recompute: bool = False,
         return_intermediate_states: bool = False,
         cp_context: FLACPContext | None = None,
@@ -86,6 +87,7 @@ class ChunkKDAFunction(torch.autograd.Function):
             A_log=A_log,
             dt_bias=dt_bias,
             chunk_size=chunk_size,
+            bc=bc,
             disable_recompute=disable_recompute,
             return_intermediate_states=return_intermediate_states,
             cp_context=cp_context,
@@ -159,7 +161,7 @@ class ChunkKDAFunction(torch.autograd.Function):
             db = beta_sigmoid_bwd(beta_raw, db)
 
         return (dq.to(q), dk.to(k), dv.to(v), dg.to(g_input), db.to(beta_raw), dA, dbias, None, dh0,
-                None, None, None, None, None, None, None, None, None, None, None, None, None)
+                None, None, None, None, None, None, None, None, None, None, None, None, None, None)
 
 
 @dispatch('kda')
@@ -363,8 +365,14 @@ def chunk_kda(
         A_log, dt_bias = kwargs["A_log"], kwargs.get("dt_bias")
 
     chunk_size = kwargs.pop("chunk_size", 64)
-    if chunk_size not in (32, 64):
-        raise ValueError(f"`chunk_size` must be either 32 or 64 for KDA, got {chunk_size}.")
+    bc = kwargs.pop("bc", None)
+    sub_chunk_size = kwargs.pop("sub_chunk_size", None)
+    if bc is not None and sub_chunk_size is not None and bc != sub_chunk_size:
+        raise ValueError(f"`bc` and `sub_chunk_size` must match when both are provided, got {bc} and {sub_chunk_size}.")
+    if bc is None:
+        bc = sub_chunk_size
+    if chunk_size not in (16, 32, 64):
+        raise ValueError(f"`chunk_size` must be 16, 32, or 64 for KDA, got {chunk_size}.")
 
     if safe_gate and use_gate_in_kernel:
         if lower_bound is None:
@@ -404,6 +412,7 @@ def chunk_kda(
         safe_gate,
         lower_bound,
         chunk_size,
+        bc,
         disable_recompute,
         return_intermediate_states,
         cp_context,
