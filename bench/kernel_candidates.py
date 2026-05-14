@@ -17,10 +17,10 @@ Candidate inventory (Phase A scope, all sglang_scatter_buffer contract):
   3_verify_kernel_sglang    — fused_sigmoid_gating_delta_rule_update with is_kda=True (already production-contract)
   4_fused_recurrent_loop    — fused_recurrent_kda_fwd × N Python loop, 1 token per call
   5a_chunk_kda_cs32         — chunk_kda_fwd chunk_size=32 with N padding, return_intermediate_states=True
+  5b_chunk_kda_cs16_nc1     — chunk_kda_fwd chunk_size=16, BC=16, NC=1
+  5c_chunk_kda_cs16_bc8     — chunk_kda_fwd chunk_size=16, BC=8, NC=2
 
 Phase B reserved (factories not registered until build complete):
-  5b_chunk_kda_cs16_nc1
-  5c_chunk_kda_cs16_bc8
   6_dedicated_append_prefill
 """
 from __future__ import annotations
@@ -255,6 +255,37 @@ def factory_5b_chunk_kda_cs16_nc1(inputs):
     )
 
 
+def factory_5c_chunk_kda_cs16_bc8(inputs):
+    """#5c chunk_kda_fwd chunk_size=16 with BC=8 -> NC=2.
+    Uses the 5c kernel path where intra-chunk BC is threaded into chunk_kda_fwd.
+    Pad N to multiple of 16 for the harness shape contract.
+    """
+    B, N = inputs["B"], inputs["N"]
+    H, D = inputs["H"], inputs["D"]
+    CHUNK_SIZE = 16
+    BC = 8
+    pad_N = ((N + CHUNK_SIZE - 1) // CHUNK_SIZE) * CHUNK_SIZE
+
+    q_p = _pad_n_to_multiple(inputs["q"], B, N, pad_N)
+    k_p = _pad_n_to_multiple(inputs["k"], B, N, pad_N)
+    v_p = _pad_n_to_multiple(inputs["v"], B, N, pad_N)
+    g_p = _pad_n_to_multiple(inputs["g"], B, N, pad_N)
+    beta_p = _pad_n_to_multiple(inputs["beta"], B, N, pad_N)
+    cu_seqlens_p = torch.tensor([i * pad_N for i in range(B + 1)], dtype=torch.int32, device="cuda")
+    scale = 1.0 / math.sqrt(D)
+
+    return lambda: chunk_kda_fwd(
+        q=q_p, k=k_p, v=v_p, g=g_p, beta=beta_p,
+        scale=scale,
+        initial_state=inputs["initial_state"],
+        output_final_state=True,
+        return_intermediate_states=True,
+        cu_seqlens=cu_seqlens_p,
+        chunk_size=CHUNK_SIZE,
+        bc=BC,
+    )
+
+
 def _pad_to_16(n: int) -> int:
     return ((n + 15) // 16) * 16
 
@@ -314,9 +345,15 @@ CANDIDATES: dict[str, KernelCandidate] = {
         pad_factor_fn=_pad_to_16,
         factory=factory_5b_chunk_kda_cs16_nc1,
     ),
+    "5c_chunk_kda_cs16_bc8": KernelCandidate(
+        name="5c_chunk_kda_cs16_bc8",
+        short="chunk_kda_fwd cs=16 BC=8 NC=2 (pad N)",
+        build_status="ready",
+        output_contract="sglang_scatter_buffer",
+        requires_padding=True,
+        pad_factor_fn=_pad_to_16,
+        factory=factory_5c_chunk_kda_cs16_bc8,
+    ),
     # Phase B remaining:
-    # "5c_chunk_kda_cs16_bc8": Codex panel surface:161 — kernel commit 6ca8d81f on dev-test/lad-5c-cs16-bc8;
-    #     cannot integrate on this branch due to chunk.py/chunk_intra.py conflict with 5b's changes.
-    #     Run 5c sweep separately on its branch + aggregate. Future: proper merge.
     # "6_dedicated_append_prefill": Codex panel surface:162 — Phase 6.I gated by Aaron, implementing now
 }
