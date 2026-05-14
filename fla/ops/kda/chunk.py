@@ -363,8 +363,8 @@ def chunk_kda(
         A_log, dt_bias = kwargs["A_log"], kwargs.get("dt_bias")
 
     chunk_size = kwargs.pop("chunk_size", 64)
-    if chunk_size not in (32, 64):
-        raise ValueError(f"`chunk_size` must be either 32 or 64 for KDA, got {chunk_size}.")
+    if chunk_size not in (16, 32, 64):
+        raise ValueError(f"`chunk_size` must be 16, 32, or 64 for KDA, got {chunk_size}.")
 
     if safe_gate and use_gate_in_kernel:
         if lower_bound is None:

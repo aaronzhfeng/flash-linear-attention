@@ -100,6 +100,27 @@ def chunk_kda_fwd_kernel_inter_solve_fused(
     Akkd += (bos * HV + i_hv) * BC
 
     o_i = tl.arange(0, BC)
+
+    if NC == 1:
+        p_Akk00 = tl.make_block_ptr(Akkd, (T, BC), (HV*BC, 1), (i_tc0, 0), (BC, BC), (1, 0))
+        b_Ai00 = tl.load(p_Akk00, boundary_check=(0, 1)).to(tl.float32)
+
+        if not USE_SAFE_GATE:
+            m_A = o_i[:, None] > o_i[None, :]
+            m_I = o_i[:, None] == o_i[None, :]
+
+            b_Ai00 = -tl.where(m_A, b_Ai00, 0)
+            for i in range(2, min(BC, T - i_tc0)):
+                b_a00 = -tl.load(Akkd + (i_tc0 + i) * HV*BC + o_i)
+                b_a00 = tl.where(o_i < i, b_a00, 0.)
+                b_a00 += tl.sum(b_a00[:, None] * b_Ai00, 0)
+                b_Ai00 = tl.where((o_i == i)[:, None], b_a00, b_Ai00)
+            b_Ai00 += m_I
+
+        p_Akk00 = tl.make_block_ptr(Akk, (T, BT), (HV*BT, 1), (i_tc0, 0), (BC, BC), (1, 0))
+        tl.store(p_Akk00, b_Ai00.to(Akk.dtype.element_ty), boundary_check=(0, 1))
+        return
+
     m_tc1 = (i_tc1 + o_i) < T
     m_tc2 = (i_tc2 + o_i) < T
     m_tc3 = (i_tc3 + o_i) < T
@@ -776,8 +797,8 @@ def chunk_kda_fwd_intra(
 ):
     B, T, H, K, HV = *k.shape, gk.shape[2]
     BT = chunk_size
-    if BT not in (32, 64):
-        raise ValueError(f"KDA intra chunk kernel only supports chunk_size 32 or 64, got {BT}.")
+    if BT not in (16, 32, 64):
+        raise ValueError(f"KDA intra chunk kernel only supports chunk_size 16, 32, or 64, got {BT}.")
     BC = 16
     if chunk_indices is None and cu_seqlens is not None:
         chunk_indices = prepare_chunk_indices(cu_seqlens, BT)
